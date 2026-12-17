@@ -110,6 +110,154 @@
     }
 }
 
+/* --- Selector "Mostrar" (Resultados e Historial) --- */
+.limit-filter {
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm);
+}
+
+.limit-filter label {
+    font-weight: 600;
+}
+
+.limit-filter .form-control {
+    width: auto;
+    min-width: 5rem;
+}
+
+/* --- Insignia "Empate" --- */
+.tie-badge {
+    position: relative; /* el texto .sr-only queda dentro de la tabla y no ensancha la página */
+    display: inline-block;
+    margin-left: 6px;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 0.6875rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.02em;
+    color: #A15C07;
+    background: #FFFAEB;
+    border: 1px solid #FEDF89;
+}
+
+.tie-line .tie-badge {
+    margin: 4px 0 0;
+}
+
+/* --- Panel de estado de los jueces --- */
+.judges-title {
+    font-size: var(--font-size-base);
+    margin-bottom: var(--space-sm);
+}
+
+.judge-panel {
+    list-style: none;
+    margin: 0 0 var(--space-md);
+    padding: 0;
+    display: grid;
+    gap: 6px;
+}
+
+.judge-row {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 2px var(--space-md);
+    padding: 10px 14px;
+    background: var(--color-bg-card);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+}
+
+.judge-row span {
+    color: var(--color-text-secondary);
+}
+
+.judge-row.is-sent span {
+    color: #15803D;
+    font-weight: 600;
+}
+
+/* --- Aviso al finalizar el concurso --- */
+.close-missing {
+    list-style: none;
+    margin: 0 0 var(--space-md);
+    padding: 0;
+    display: grid;
+    gap: 6px;
+}
+
+.close-missing li {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 2px var(--space-md);
+}
+
+.close-missing span {
+    color: var(--color-text-secondary);
+}
+
+.close-error {
+    color: var(--color-error);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.close-error:empty {
+    display: none;
+}
+
+.close-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-sm);
+    margin-top: var(--space-lg);
+}
+
+.close-actions .btn {
+    flex: 1 1 auto;
+}
+
+.close-actions .btn[aria-disabled="true"] {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+/* --- Detalle por juez en el Historial --- */
+
+.hist-detail {
+    margin-top: 6px;
+}
+
+.hist-detail summary {
+    cursor: pointer;
+    color: var(--color-primary);
+    font-size: var(--font-size-xs);
+}
+
+.hist-detail .judge-detail {
+    margin-top: 6px;
+    padding: 6px 8px;
+    column-gap: 6px;
+}
+
+.hist-detail .judge-detail > * {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.hist-detail .judge-detail-score {
+    min-width: 2rem;
+    padding: 0 0.3rem;
+}
+
+.hist-detail .judge-detail-comment {
+    overflow-wrap: anywhere;
+}
+
 /* --- Hallazgo 3: código de acceso oculto con botón para mostrarlo --- */
 .access-code {
     display: inline-flex;

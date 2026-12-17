@@ -2,7 +2,7 @@
 
 import { db } from '../firebase-config.js';
 import {
-    collection, doc, addDoc, getDocs, updateDoc, writeBatch,
+    collection, doc, addDoc, getDocs, getDocsFromServer, updateDoc, writeBatch,
     query, where, serverTimestamp
 } from 'firebase/firestore';
 
@@ -119,5 +119,14 @@ export async function getScoresByJudge(judgeId) {
  */
 export async function getAllScores() {
     const snap = await getDocs(scoresCol);
+    return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+}
+
+/**
+ * Obtener todos los puntajes del sistema, para calcular el ranking.
+ * Sin conexión da error, nunca una lista vacía.
+ */
+export async function getAllScoresFromServer() {
+    const snap = await getDocsFromServer(scoresCol);
     return snap.docs.map(d => ({ id: d.id, ...d.data() }));
 }
