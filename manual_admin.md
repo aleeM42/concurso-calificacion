@@ -1,7 +1,7 @@
 # Manual de Usuario - Administrador (Fundación Carlos Stohr)
 
 Bienvenido al sistema de calificación de concursos de la Fundación Carlos Stohr.
-Como administrador, usted es el encargado de gestionar los concursos, los jueces, las obras participantes y de obtener los resultados finales. Esta aplicación ha sido diseñada específicamente para automatizar la puntuación y evitar empates en los primeros lugares.
+Como administrador, usted es el encargado de gestionar los concursos, los jueces, las obras participantes y de obtener los resultados finales. Esta aplicación ha sido diseñada específicamente para automatizar la puntuación. Si dos obras empatan exactamente, se marca "Empate" y la Fundación decide.
 
 Este manual le guiará paso a paso en todas las funciones. Tenga en cuenta que **no requiere conocimientos de programación**; todo se maneja a través de la interfaz visual de la web.
 
@@ -55,11 +55,21 @@ Para que un concurso pueda ser evaluado, es obligatorio registrar sus obras. Tod
 
 
 ## 4. Resultados y Finalización del Concurso
-El sistema calculará las puntuaciones a medida que los jueces califican, garantizando un Top 5 sin empates.
-1. Navegue a la sección **Resultados**. Aquí podrá ver el progreso y los puntajes.
-2. Una vez que confirme que **todas las obras han sido calificadas por los jueces**, el concurso habrá concluido.
-3. El sistema generará el Veredicto final del concurso con los resultados consolidados de los ganadores.
-4. **Nota importante sobre limpieza de datos:** Tras generar el veredicto definitivo de un concurso, las obras individuales de ese grupo se eliminarán de la base de datos temporal, y sólo se conservará permanentemente el registro de los Resultados (Veredicto). Esto mantiene el sistema rápido, ordenado y preparado para un nuevo concurso.
+El sistema calcula las puntuaciones a medida que los jueces califican.
+1. Navegue a la sección **Resultados**. Aquí verá el estado de cada juez ("Veredicto enviado", "Calificó todo, falta enviar", "12 de 14 calificadas" o "No ha empezado") y los puntajes.
+2. Use el selector **"Mostrar"** (5, 10, 20 o Todos) para ver más obras por categoría. Solo cambia lo que se ve.
+3. Si dos obras de la misma categoría tienen exactamente los mismos puntajes, aparece la marca **"Empate"**. El sistema no elige: la Fundación decide y lo anuncia.
+4. Cuando todos los jueces hayan enviado su veredicto, pulse **"Finalizar Concurso"**. Si algún juez no ha enviado, la confirmación le dice quién falta: **"Volver"** cancela y **"Finalizar de todas formas"** continúa. El aviso nunca bloquea el cierre.
+5. **Importante:** al finalizar, **todos los resultados** (cada obra, con el puntaje y el comentario de cada juez) se guardan en el **Historial**, donde también puede usar el selector "Mostrar". Después se eliminan las obras y los puntajes del concurso, y **no se puede deshacer**. Sin conexión, el cierre falla con un mensaje: revise el Historial antes de intentarlo de nuevo.
+6. Los concursos cerrados antes de este cambio solo conservan su Top 5.
 
 ## 5. Salir del Sistema
-En todo momento, para cuidar la seguridad, puede utilizar el botón **"Cerrar Sesión"** ubicado en el menú superior o lateral de la aplicación.
+En todo momento, para cuidar la seguridad, puede utilizar el botón **"Salir"** ubicado en el menú superior o lateral de la aplicación.
+
+## 6. Lista para el día del concurso
+- Todos los jueces deben iniciar sesión antes del evento, para detectar contraseñas olvidadas.
+- Haga una copia de seguridad completa el día anterior y otra justo antes de finalizar. No durante la calificación.
+- No recargue Resultados sin necesidad: cada recarga consume lecturas del plan gratuito de Firebase.
+- Revise la pestaña "Usage" de la consola de Firebase antes de empezar.
+- Tenga hojas de puntaje impresas por si falla internet, Firebase o el sitio.
+- Pida a cada juez que toque **"Salir"** al terminar, sobre todo si comparte el teléfono.
