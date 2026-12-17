@@ -11,11 +11,14 @@ import {
  * Crear documento de usuario en Firestore.
  * Se llama después de crear la cuenta en Firebase Auth.
  */
-export async function createUserDoc(uid, { email, name, role }) {
+export async function createUserDoc(uid, { idAcceso, name, role, accessCode }) {
+    // Se guardan los campos que envía createJudge y que muestra la página de Jueces.
+    // Antes se guardaba "email", que no se envía: Firestore rechazaba el valor vacío y el juez quedaba sin perfil.
     await setDoc(doc(db, 'users', uid), {
-        email,
+        idAcceso,
         name,
         role,
+        accessCode,
         createdAt: serverTimestamp(),
     });
 }
