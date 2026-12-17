@@ -2,8 +2,8 @@
 
 import { db } from '../firebase-config.js';
 import {
-    collection, doc, addDoc, getDoc, getDocs,
-    updateDoc, deleteDoc, query, where, writeBatch,
+    collection, doc, addDoc, getDocs, getDocsFromServer,
+    deleteDoc, query, writeBatch,
     serverTimestamp, orderBy
 } from 'firebase/firestore';
 
@@ -19,21 +19,11 @@ export async function getWorks() {
 }
 
 /**
- * Obtener obras filtradas por categoría.
+ * Igual que getWorks, pero sin conexión da error en vez de una lista vacía.
  */
-export async function getWorksByCategory(category) {
-    const q = query(worksCol, where('category', '==', category));
-    const snap = await getDocs(q);
+export async function getWorksFromServer() {
+    const snap = await getDocsFromServer(query(worksCol, orderBy('createdAt', 'desc')));
     return snap.docs.map(d => ({ id: d.id, ...d.data() }));
-}
-
-/**
- * Obtener una obra por su ID.
- */
-export async function getWorkById(workId) {
-    const snap = await getDoc(doc(db, 'works', workId));
-    if (!snap.exists()) return null;
-    return { id: snap.id, ...snap.data() };
 }
 
 /**
@@ -79,13 +69,6 @@ export async function createWorksBatch(worksArray) {
 
     await batch.commit();
     return worksArray.length;
-}
-
-/**
- * Actualizar una obra.
- */
-export async function updateWork(workId, data) {
-    await updateDoc(doc(db, 'works', workId), data);
 }
 
 /**

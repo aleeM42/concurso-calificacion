@@ -2,122 +2,55 @@
 
 import { db } from '../firebase-config.js';
 import {
-    collection, doc, addDoc, getDocs, updateDoc, writeBatch,
+    collection, doc, setDoc, getDocsFromServer, runTransaction,
     query, where, serverTimestamp
 } from 'firebase/firestore';
 
 const scoresCol = collection(db, 'scores');
 
 /**
- * Verificar si un juez ya tiene un documento de puntaje para una obra.
- * @returns {{ exists: boolean, docId: string|null, estado: string|null }}
+ * Guarda un puntaje como borrador. Hay un solo registro por juez y obra:
+ * guardar otra vez lo reemplaza, así que no puede haber duplicados.
+ * Sin conexión queda en espera y se guarda cuando vuelve.
  */
-export async function getExistingScore(judgeId, workId) {
-    const q = query(
-        scoresCol,
-        where('judgeId', '==', judgeId),
-        where('workId', '==', workId)
-    );
-    const snap = await getDocs(q);
-    if (snap.empty) return { exists: false, docId: null, estado: null };
-    const docSnap = snap.docs[0];
-    return { exists: true, docId: docSnap.id, estado: docSnap.data().estado_calificacion };
-}
-
-/**
- * @deprecated Usa getExistingScore en su lugar.
- */
-export async function hasJudgeScored(judgeId, workId) {
-    const { exists } = await getExistingScore(judgeId, workId);
-    return exists;
-}
-
-/**
- * Upsert de puntaje: crea si no existe, actualiza si ya existe.
- * Solo bloquea la actualización si el estado actual es 'enviado'.
- * @param {{ workId, judgeId, score, comment, estado_calificacion }} param0
- */
-export async function upsertScore({ workId, judgeId, score, comment, estado_calificacion }) {
-    const { exists, docId, estado } = await getExistingScore(judgeId, workId);
-
-    if (exists && estado === 'enviado') {
-        throw new Error('Esta calificación ya fue enviada definitivamente y no puede modificarse.');
-    }
-
-    const payload = {
+export async function saveScore({ workId, judgeId, score, comment }) {
+    await setDoc(doc(db, 'scores', `${judgeId}_${workId}`), {
         workId,
         judgeId,
         score: Number(score),
         comment: comment || '',
-        estado_calificacion: estado_calificacion || 'borrador',
+        estado_calificacion: 'borrador',
         updatedAt: serverTimestamp(),
-    };
-
-    if (exists) {
-        await updateDoc(doc(db, 'scores', docId), payload);
-    } else {
-        await addDoc(scoresCol, {
-            ...payload,
-            createdAt: serverTimestamp(),
-        });
-    }
+    });
 }
 
 /**
- * @deprecated Usa upsertScore en su lugar.
+ * Marca estos puntajes como 'enviado', todos o ninguno.
+ * Usa una transacción porque sin conexión falla en vez de quedar en espera.
+ * @param {string[]} scoreIds
  */
-export async function createScore({ workId, judgeId, score, comment }) {
-    return upsertScore({ workId, judgeId, score, comment, estado_calificacion: 'enviado' });
-}
-
-/**
- * Cambia TODOS los borradores de un juez a 'enviado' en una sola operación batch.
- * @param {string} judgeId
- */
-export async function submitAllDrafts(judgeId) {
-    const q = query(
-        scoresCol,
-        where('judgeId', '==', judgeId),
-        where('estado_calificacion', '==', 'borrador')
-    );
-    const snap = await getDocs(q);
-
-    if (snap.empty) return 0; // Nada que confirmar
-
-    const batch = writeBatch(db);
-    snap.docs.forEach(d => {
-        batch.update(d.ref, {
+export async function sendScores(scoreIds) {
+    await runTransaction(db, async (transaction) => {
+        scoreIds.forEach(id => transaction.update(doc(db, 'scores', id), {
             estado_calificacion: 'enviado',
             updatedAt: serverTimestamp(),
-        });
+        }));
     });
-    await batch.commit();
-    return snap.size;
 }
 
 /**
- * Obtener todos los puntajes de una obra específica.
+ * Obtener todos los puntajes de un juez. Sin conexión da error, nunca una lista vacía.
  */
-export async function getScoresByWork(workId) {
-    const q = query(scoresCol, where('workId', '==', workId));
-    const snap = await getDocs(q);
+export async function getScoresByJudgeFromServer(judgeId) {
+    const snap = await getDocsFromServer(query(scoresCol, where('judgeId', '==', judgeId)));
     return snap.docs.map(d => ({ id: d.id, ...d.data() }));
 }
 
 /**
- * Obtener todos los puntajes de un juez.
+ * Obtener todos los puntajes del sistema, para calcular el ranking.
+ * Sin conexión da error, nunca una lista vacía.
  */
-export async function getScoresByJudge(judgeId) {
-    const q = query(scoresCol, where('judgeId', '==', judgeId));
-    const snap = await getDocs(q);
-    return snap.docs.map(d => ({ id: d.id, ...d.data() }));
-}
-
-/**
- * Obtener todos los puntajes del sistema.
- * Se usa para calcular el ranking general.
- */
-export async function getAllScores() {
-    const snap = await getDocs(scoresCol);
+export async function getAllScoresFromServer() {
+    const snap = await getDocsFromServer(scoresCol);
     return snap.docs.map(d => ({ id: d.id, ...d.data() }));
 }

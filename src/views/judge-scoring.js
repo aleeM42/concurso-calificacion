@@ -1,389 +1,319 @@
-// View JS: Juez — Calificación de obras (con borradores y envío definitivo)
+// Vista del juez: califica las obras una por una y envía el veredicto final.
+// Las obras se cargan una sola vez; después de guardar se actualiza la lista en memoria.
 
 import { requireAuth } from '../auth-guard.js';
-import { renderNavbar, showToast, categoryBadge } from './shared.js';
-import {
-    loadAllWorksWithStatus,
-    saveDraft,
-    submitScore,
-    submitVerdict,
-} from '../controllers/judge.controller.js';
+import { logout } from '../controllers/auth.controller.js';
+import { loadJudgeWorks, saveWork, sendVerdict } from '../controllers/judge.controller.js';
+import { escapeHtml } from './import-check.js';
+import { isConnectionError, withSlowNotice } from './ui-helpers.js';
 
-let currentUser;
-let cachedAllWorks = []; // Todas las obras con su estado actual
+const CATEGORIES = [['adulto', 'Adulto'], ['infantil', 'Infantil'], ['juvenil', 'Juvenil']];
+const PAUSE_MS = 400; // toques ignorados en los botones de abajo tras cambiar de obra
+const MAX_COMMENT = 500;
+const REVIEW_HASH = '#mis-puntajes';
+
+let userId;
+let works = []; // { id, code, title, author, category, description, locked, score, comment, unsavedScore, unsavedComment }; los dos últimos son lo que se ve en pantalla
+const state = {
+    view: location.hash === REVIEW_HASH ? 'review' : 'home',
+    idx: 0,
+    loading: true,
+    loadError: null,
+    saving: false,
+    sending: false,
+    slow: false,
+    error: null,
+    ask: false,
+    index: false,
+    openComment: null,
+    pauseUntil: 0,
+};
+
+const screen = document.getElementById('screen');
+const busy = () => state.saving || state.sending;
+const current = () => works[state.idx];
+const dirty = (w) => w.unsavedComment !== w.comment || w.unsavedScore !== w.score;
+const canSave = (w) => dirty(w) && w.unsavedScore != null;
+const missing = () => works.filter(w => w.score == null);
+const allSent = () => works.every(w => w.locked);
+const errorText = (error) => (isConnectionError(error) ? 'Sin conexión' : error.message);
+const pause = () => { state.pauseUntil = Date.now() + PAUSE_MS; };
+
+const toWork = (item) => ({
+    id: item.id,
+    code: item.participantNumber,
+    title: item.title,
+    author: item.author,
+    category: item.category,
+    description: item.description,
+    locked: item.scoreStatus === 'enviado',
+    score: item.currentScore,
+    comment: item.currentComment,
+    unsavedScore: item.currentScore,
+    unsavedComment: item.currentComment,
+});
+
+/** Reemplaza la lista con la del servidor, pero conserva lo que el juez eligió y no guardó. */
+function setWorks(list) {
+    const currentId = current()?.id;
+    const previous = new Map(works.map(w => [w.id, w]));
+    works = list.map((item) => {
+        const w = toWork(item);
+        const old = previous.get(w.id);
+        if (old && dirty(old)) Object.assign(w, { unsavedScore: old.unsavedScore, unsavedComment: old.unsavedComment });
+        return w;
+    });
+    state.idx = Math.max(0, works.findIndex(w => w.id === currentId));
+}
+
+function setView(view) {
+    Object.assign(state, { view, ask: false, index: false, error: null });
+    history.replaceState(null, '', view === 'review' ? REVIEW_HASH : location.pathname + location.search);
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Inicialización
+// Dibujo
 // ─────────────────────────────────────────────────────────────────────────────
+
+const categoryName = (key) => CATEGORIES.find(c => c[0] === key)[1];
+
+function padHtml(w) {
+    const readOnly = w.locked || busy();
+    const buttons = Array.from({ length: 11 }, (_, n) =>
+        `<button type="button" data-k="score-${n}" data-act="score" data-score="${n}" aria-pressed="${w.unsavedScore === n}" ${readOnly ? 'disabled' : ''}>${n}</button>`).join('');
+    const text = w.locked ? 'Veredicto enviado. Ya no se puede cambiar.'
+        : state.saving ? 'Guardando…'
+            : dirty(w) ? (w.unsavedScore == null ? 'Elige un puntaje para guardar.' : 'Sin guardar todavía.')
+                : w.score == null ? 'Toca un número para calificar.' : '✓ Guardado';
+    const notice = state.slow
+        ? '<div class="warn" role="alert"><b>Aún no se ha guardado.</b> Revisa tu conexión y no cierres esta página. Se guardará cuando vuelva.</div>'
+        : state.error
+            ? `<div class="warn" role="alert"><b>${escapeHtml(state.error)}</b> No se guardó. Tu puntaje sigue aquí: inténtalo otra vez.</div>`
+            : `<p class="state ${!dirty(w) && w.score != null && !state.saving ? 'ok' : ''}" role="status">${text}</p>`;
+    let comment;
+    if (w.locked) comment = w.comment ? `<p><b>Tu comentario:</b> ${escapeHtml(w.comment)}</p>` : '';
+    else if (w.unsavedComment || state.openComment === w.id) {
+        comment = `<label for="cm">Comentario (opcional)</label><textarea id="cm" data-k="comment" maxlength="${MAX_COMMENT}" ${state.saving ? 'disabled' : ''}>${escapeHtml(w.unsavedComment)}</textarea>`;
+    } else comment = `<button type="button" class="addc" data-k="add-comment" data-act="comment" ${state.saving ? 'disabled' : ''}>Agregar un comentario</button>`;
+    return `<div class="pad" role="group" aria-label="Puntaje de ${escapeHtml(w.code)}">${buttons}</div>${notice}<div class="cm">${comment}</div>`;
+}
+
+function progressHtml() {
+    const done = works.length - missing().length;
+    return `<div class="prog"><b>${done} de ${works.length} calificadas</b><span>${allSent() ? 'Enviado' : ''}</span></div><div class="track"><i style="width:${done / works.length * 100}%"></i></div>`;
+}
+
+function nextButton(w) {
+    if (state.saving) return '<button type="button" class="main" data-k="next" disabled>Guardando…</button>';
+    if (canSave(w)) return '<button type="button" class="main" data-k="next" data-act="save">Guardar y seguir</button>';
+    if (state.idx === works.length - 1 || (!missing().length && !allSent())) return '<button type="button" class="alt" data-k="next" data-act="view" data-view="review">Ver mis puntajes</button>';
+    return '<button type="button" class="alt" data-k="next" data-act="go" data-step="1">Siguiente</button>';
+}
+
+function tileHtml(w) {
+    const unsaved = dirty(w) && !w.locked;
+    const label = unsaved ? 'sin guardar' : w.score == null ? 'falta' : `puntaje ${w.score}`;
+    const mark = unsaved ? '<i>Sin guardar</i>' : w.score == null ? '<i>Falta</i>' : `<b>${w.score}</b>`;
+    return `<button type="button" class="tile ${unsaved ? 'dirty' : w.score != null ? 'done' : ''} ${w === current() ? 'cur' : ''}" data-act="open" data-id="${escapeHtml(w.id)}" aria-label="${escapeHtml(w.code)}, ${escapeHtml(w.title)}, ${label}"><span>${escapeHtml(w.code)}</span>${mark}</button>`;
+}
+
+const groupsHtml = (render) => CATEGORIES.map(([key, label]) => {
+    const list = works.filter(w => w.category === key);
+    if (!list.length) return '';
+    return `<div class="grp"><i class="dot ${key}"></i><h3>${label}</h3><span>${list.filter(w => w.score != null).length} de ${list.length} calificadas</span></div>${render(list)}`;
+}).join('');
+
+function homeHtml() {
+    const w = current();
+    const sheet = state.index
+        ? `<div class="scrim" data-act="close"></div><section class="sheet rise" tabindex="-1" data-k="sheet" role="dialog" aria-modal="true" aria-label="Todas las obras"><div class="top"><b>Todas las obras</b><button type="button" class="close" data-act="close">Cerrar</button></div>${groupsHtml(list => `<div class="map">${list.map(tileHtml).join('')}</div>`)}</section>`
+        : '';
+    return `<div class="scroll" data-s="c${state.idx}"><div class="one">
+        <button type="button" class="idx" data-k="index" data-act="index" ${busy() ? 'disabled' : ''}><span>Obra ${state.idx + 1} de ${works.length}</span><u>Ver todas</u></button>
+        <div class="info"><div class="cat"><i class="dot ${w.category}"></i>${categoryName(w.category)}</div><span class="code">${escapeHtml(w.code)}</span><h3 class="ttl">${escapeHtml(w.title)}</h3><p class="by">${escapeHtml(w.author)}</p><p class="ds">${escapeHtml(w.description)}</p></div>
+        <div class="work">${padHtml(w)}</div></div></div>
+        <div class="foot">${progressHtml()}<div class="pn"><button type="button" class="alt" data-k="previous" data-act="go" data-step="-1" ${state.idx && !busy() ? '' : 'disabled'}>Anterior</button>${nextButton(w)}</div></div>${sheet}`;
+}
+
+function reviewHtml() {
+    const lacking = missing();
+    const unsaved = works.filter(w => w.score != null && dirty(w));
+    const next = lacking[0] ?? unsaved[0];
+    const error = state.error
+        ? `<div class="miss" role="alert"><b>${escapeHtml(state.error)}</b><br>El veredicto no se envió. No se perdió nada: puedes intentarlo otra vez.</div>` : '';
+    const top = allSent() ? '<div class="done-msg"><b>Veredicto enviado.</b><br>Gracias. Tus puntajes ya no se pueden cambiar.</div>'
+        : lacking.length ? `<div class="miss"><b>${lacking.length === 1 ? 'Falta 1 obra' : `Faltan ${lacking.length} obras`} por calificar.</b><br>Cuando termines, podrás enviar tu veredicto aquí.</div>`
+            : unsaved.length ? `<div class="miss"><b>Tienes cambios sin guardar en ${unsaved.map(w => escapeHtml(w.code)).join(', ')}.</b><br>Guárdalos antes de enviar tu veredicto.</div>`
+                : '<div class="done-msg"><b>Calificaste todas las obras.</b><br>Revisa tus puntajes. Toca una obra si quieres cambiar algo.</div>';
+    const line = (w) => `<button type="button" class="rv" data-act="open" data-id="${escapeHtml(w.id)}" ${state.sending ? 'disabled' : ''}><span class="code">${escapeHtml(w.code)}</span><span><b>${escapeHtml(w.title)}</b><small>${w.comment ? `“${escapeHtml(w.comment)}”` : escapeHtml(w.author)}</small></span>${w.score == null ? '<span class="score no" aria-label="Falta">–</span>' : `<span class="score">${w.score}</span>`}</button>`;
+    const action = state.sending ? '<button type="button" class="main send" data-k="footer-action" disabled>Enviando…</button>'
+        : next ? `<button type="button" class="main" data-k="footer-action" data-act="open" data-id="${escapeHtml(next.id)}">Ir a ${escapeHtml(next.code)}</button>`
+            : '<button type="button" class="main send" data-k="footer-action" data-act="ask">Enviar veredicto final</button>';
+    const dialog = state.ask
+        ? `<div class="scrim" data-act="noask"></div><div class="dlg" role="alertdialog" aria-modal="true" aria-labelledby="dt"><h3 id="dt">¿Enviar tu veredicto final?</h3><p>Se enviarán tus ${works.length} puntajes. Después no podrás cambiarlos.</p><button type="button" class="main send" data-act="send">Sí, enviar</button><button type="button" class="alt" data-k="keep-reviewing" data-act="noask">Seguir revisando</button></div>`
+        : '';
+    return `<div class="scroll" data-s="r"><div class="rvw">${error}${top}${groupsHtml(list => list.map(line).join(''))}</div></div>${allSent() ? '' : `<div class="foot">${action}</div>`}${dialog}`;
+}
+
+function bodyHtml() {
+    if (state.loading) return '<div class="spinner" role="status" aria-label="Cargando"></div>';
+    if (state.loadError) return `<div class="scroll" data-s="e"><div class="none"><p>${escapeHtml(state.loadError)}</p><button type="button" class="main" data-k="retry" data-act="retry">Reintentar</button></div></div>`;
+    if (!works.length) return '<div class="scroll" data-s="n"><p class="none">No hay obras para calificar por ahora.</p></div>';
+    return state.view === 'review' ? reviewHtml() : homeHtml();
+}
+
+/** Dibuja la pantalla. Conserva el foco (por data-k) y la posición del scroll. */
+function render(focus) {
+    const active = document.activeElement;
+    const key = focus ?? (screen.contains(active) ? active.dataset.k : null);
+    const scroller = screen.querySelector('.scroll');
+    const scroll = scroller && { id: scroller.dataset.s, top: scroller.scrollTop };
+    for (const tab of document.querySelectorAll('.tabs button')) {
+        if (tab.dataset.view === state.view) tab.setAttribute('aria-current', 'page');
+        else tab.removeAttribute('aria-current');
+        tab.disabled = busy();
+    }
+    screen.innerHTML = bodyHtml();
+    const fresh = screen.querySelector('.scroll');
+    if (scroll && fresh?.dataset.s === scroll.id) fresh.scrollTop = scroll.top;
+    screen.querySelector('.warn')?.scrollIntoView({ block: 'nearest' });
+    if (key) document.querySelector(`[data-k="${key}"]`)?.focus({ preventScroll: true });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Acciones
+// ─────────────────────────────────────────────────────────────────────────────
+
+async function load() {
+    Object.assign(state, { loading: true, loadError: null });
+    render();
+    try {
+        setWorks(await loadJudgeWorks(userId));
+        state.idx = Math.max(0, works.findIndex(w => w.score == null));
+    } catch (error) {
+        state.loadError = errorText(error);
+    }
+    state.loading = false;
+    render();
+}
+
+/** Después de guardar: a la siguiente obra, o a revisar si ya no falta ninguna. */
+function advance() {
+    const gap = works.findIndex(w => w.score == null);
+    if (gap !== -1) {
+        state.idx = state.idx < works.length - 1 ? state.idx + 1 : gap;
+        return;
+    }
+    const unsaved = works.findIndex(dirty);
+    if (unsaved === -1) setView('review');
+    else state.idx = unsaved;
+}
+
+async function save() {
+    const w = current();
+    const score = w.unsavedScore;
+    const comment = w.unsavedComment.trim();
+    Object.assign(state, { saving: true, slow: false, error: null });
+    render();
+    try {
+        await withSlowNotice(saveWork(userId, w.id, score, comment), () => { state.slow = true; render(); });
+    } catch (error) {
+        Object.assign(state, { saving: false, slow: false, error: errorText(error) });
+        render('next');
+        return;
+    }
+    Object.assign(w, { score, comment, unsavedComment: comment });
+    Object.assign(state, { saving: false, slow: false, openComment: null });
+    advance();
+    pause();
+    render('next');
+}
+
+async function send() {
+    Object.assign(state, { ask: false, sending: true, error: null });
+    render();
+    try {
+        const result = await sendVerdict(userId);
+        if (result.sent) works.forEach((w) => { w.locked = true; });
+        else setWorks(result.works);
+    } catch (error) {
+        state.error = errorText(error);
+    }
+    state.sending = false;
+    render('footer-action');
+}
+
+function openWork(id) {
+    state.idx = works.findIndex(w => w.id === id);
+    Object.assign(state, { openComment: null, error: null });
+    setView('home');
+    pause();
+}
+
+const ACTIONS = {
+    logout: () => logout(),
+    view: (d) => { setView(d.view); render(); },
+    score: (d) => { current().unsavedScore = Number(d.score); render(); },
+    comment: () => { state.openComment = current().id; render('comment'); },
+    save,
+    go: (d) => { state.idx += Number(d.step); Object.assign(state, { openComment: null, error: null }); pause(); render(); },
+    open: (d) => { openWork(d.id); render(); },
+    index: () => { state.index = true; render('sheet'); },
+    close: () => { state.index = false; render('index'); },
+    ask: () => { state.ask = true; render('keep-reviewing'); },
+    noask: () => { state.ask = false; render('footer-action'); },
+    send,
+    retry: load,
+};
+
+document.addEventListener('click', (event) => {
+    const target = event.target.closest('[data-act]');
+    if (!target || (target.closest('.foot') && Date.now() < state.pauseUntil)) return;
+    ACTIONS[target.dataset.act](target.dataset);
+});
+
+// Solo hay un campo de texto: el comentario. Se redibuja únicamente si cambia el botón de abajo.
+screen.addEventListener('input', (event) => {
+    const w = current();
+    const before = canSave(w);
+    w.unsavedComment = event.target.value;
+    if (before === canSave(w)) return;
+    const caret = event.target.selectionStart;
+    render('comment');
+    document.getElementById('cm').setSelectionRange(caret, caret);
+});
+
+/** Con un diálogo abierto, Tab y Shift+Tab dan la vuelta dentro de él. */
+function keepFocusInside(event) {
+    const dialog = screen.querySelector('.sheet, .dlg');
+    if (!dialog) return;
+    const items = [...dialog.querySelectorAll('button:not(:disabled)')];
+    const edge = event.shiftKey ? items[0] : items.at(-1);
+    if (document.activeElement === edge || document.activeElement === dialog || !dialog.contains(document.activeElement)) {
+        event.preventDefault();
+        (event.shiftKey ? items.at(-1) : items[0]).focus();
+    }
+}
+
+document.addEventListener('keydown', (event) => {
+    if (event.key === 'Tab') return keepFocusInside(event);
+    if (event.key !== 'Escape') return;
+    if (state.ask) ACTIONS.noask();
+    else if (state.index) ACTIONS.close();
+});
+
+window.addEventListener('hashchange', () => {
+    if (busy()) return;
+    setView(location.hash === REVIEW_HASH ? 'review' : 'home');
+    render();
+});
 
 async function init() {
-    currentUser = await requireAuth('judge');
-    renderNavbar('judge', currentUser.name, 'scoring');
-    setupEventListeners();
-    await loadAndRenderScoringView();
+    render();
+    const user = await requireAuth('judge');
+    userId = user.uid;
+    document.getElementById('judgeName').textContent = user.name;
+    await load();
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Event Listeners
-// ─────────────────────────────────────────────────────────────────────────────
-
-function setupEventListeners() {
-    const container = document.getElementById('scoringContent');
-    const searchInput = document.getElementById('searchInput');
-    const categoryFilter = document.getElementById('categoryFilter');
-
-    if (searchInput) searchInput.addEventListener('input', renderFilteredWorks);
-    if (categoryFilter) categoryFilter.addEventListener('change', renderFilteredWorks);
-
-    // Delegación de eventos para los botones de cada tarjeta
-    container.addEventListener('click', async (e) => {
-        // ── Botón: Guardar Borrador ──────────────────────────────────────────
-        const draftBtn = e.target.closest('.btn-save-draft');
-        if (draftBtn) {
-            await handleSaveScore(draftBtn, 'borrador');
-            return;
-        }
-
-        // ── Botón: Enviar Calificación (definitivo por obra) ────────────────
-        const submitBtn = e.target.closest('.btn-submit-score');
-        if (submitBtn) {
-            await handleSaveScore(submitBtn, 'enviado');
-            return;
-        }
-    });
-
-    // ── Botón: Enviar Veredicto Final (global) ───────────────────────────────
-    document.addEventListener('click', async (e) => {
-        const verdictBtn = e.target.closest('#btnSubmitVerdict');
-        if (!verdictBtn || verdictBtn.disabled) return;
-
-        const confirmed = confirm(
-            '⚠️ ¿Estás seguro de enviar el VEREDICTO FINAL?\n\n' +
-            'Esta acción enviará TODAS tus calificaciones de forma definitiva. ' +
-            'No podrás modificarlas después.'
-        );
-        if (!confirmed) return;
-
-        verdictBtn.disabled = true;
-        verdictBtn.textContent = 'Enviando veredicto...';
-
-        try {
-            const { confirmedCount } = await submitVerdict(currentUser.uid);
-            showToast(
-                confirmedCount > 0
-                    ? `✅ Veredicto enviado. ${confirmedCount} calificación(es) confirmada(s).`
-                    : '✅ Veredicto confirmado. Todas las calificaciones ya estaban enviadas.',
-                'success'
-            );
-            await loadAndRenderScoringView();
-        } catch (error) {
-            showToast(error.message, 'error');
-            verdictBtn.disabled = false;
-            verdictBtn.textContent = '🏆 Enviar Veredicto Final';
-        }
-    });
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Manejador unificado para guardar (borrador o enviado)
-// ─────────────────────────────────────────────────────────────────────────────
-
-async function handleSaveScore(btn, estado) {
-    const workId = btn.dataset.workId;
-    const scoreInput = document.getElementById(`score-${workId}`);
-    const commentInput = document.getElementById(`comment-${workId}`);
-    const score = scoreInput?.value;
-
-    if (score === '' || score === undefined || score === null) {
-        showToast('Debes ingresar un puntaje antes de guardar', 'error');
-        scoreInput?.focus();
-        return;
-    }
-
-    // Deshabilitar ambos botones de la tarjeta durante la operación
-    const card = btn.closest('.scoring-card');
-    const allBtns = card?.querySelectorAll('.btn-save-draft, .btn-submit-score');
-    allBtns?.forEach(b => { b.disabled = true; });
-
-    const originalText = btn.textContent;
-    btn.textContent = estado === 'borrador' ? 'Guardando...' : 'Enviando...';
-
-    try {
-        if (estado === 'borrador') {
-            await saveDraft(currentUser.uid, workId, score, commentInput?.value?.trim() || '');
-            showToast('📝 Borrador guardado correctamente');
-        } else {
-            await submitScore(currentUser.uid, workId, score, commentInput?.value?.trim() || '');
-            showToast('✅ Calificación enviada definitivamente');
-        }
-
-        // Re-cargar para reflejar el nuevo estado visual
-        await loadAndRenderScoringView();
-    } catch (error) {
-        showToast(error.message, 'error');
-        allBtns?.forEach(b => { b.disabled = false; });
-        btn.textContent = originalText;
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Carga de datos y renderizado
-// ─────────────────────────────────────────────────────────────────────────────
-
-async function loadAndRenderScoringView() {
-    const container = document.getElementById('scoringContent');
-    container.innerHTML = '<div class="spinner"></div>';
-
-    try {
-        cachedAllWorks = await loadAllWorksWithStatus(currentUser.uid);
-
-        const totalWorks = cachedAllWorks.length;
-        const scored = cachedAllWorks.filter(w => w.scoreStatus !== 'sin_calificar').length;
-        const allSubmitted = cachedAllWorks.every(w => w.scoreStatus === 'enviado');
-
-        // ── Barra de progreso ────────────────────────────────────────────────
-        const progressBar = document.getElementById('progressBar');
-        if (progressBar) {
-            progressBar.style.display = 'flex';
-            document.getElementById('progressText').textContent =
-                `${scored} / ${totalWorks} calificadas`;
-            document.getElementById('progressFill').style.width =
-                totalWorks > 0 ? `${(scored / totalWorks) * 100}%` : '0%';
-        }
-
-        // ── Botón Veredicto Final ────────────────────────────────────────────
-        renderVerdictButton(cachedAllWorks);
-
-        renderFilteredWorks();
-
-    } catch (error) {
-        container.innerHTML = `<p style="color: var(--color-error);">Error: ${error.message}</p>`;
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Renderizar botón de veredicto global
-// ─────────────────────────────────────────────────────────────────────────────
-
-function renderVerdictButton(works) {
-    const existingWrapper = document.getElementById('verdictWrapper');
-    if (existingWrapper) existingWrapper.remove();
-
-    // Si no hay obras, no mostrar
-    if (!works || works.length === 0) return;
-
-    const allScored = works.every(w => w.scoreStatus !== 'sin_calificar');
-    const allSubmitted = works.every(w => w.scoreStatus === 'enviado');
-
-    const wrapper = document.createElement('div');
-    wrapper.id = 'verdictWrapper';
-    wrapper.className = 'verdict-wrapper';
-
-    if (allSubmitted) {
-        // Estado final: todo enviado, bloqueado
-        wrapper.innerHTML = `
-            <div class="verdict-complete">
-                <span class="verdict-check">✅</span>
-                <div>
-                    <strong>Veredicto enviado</strong>
-                    <p>Todas tus calificaciones han sido enviadas definitivamente.</p>
-                </div>
-                <a href="/judge-my-scores.html" class="btn btn-secondary btn-sm">
-                    Ver mis puntajes
-                </a>
-            </div>
-        `;
-    } else {
-        // Pendiente o en borrador
-        const pendingCount = works.filter(w => w.scoreStatus === 'sin_calificar').length;
-        const draftCount = works.filter(w => w.scoreStatus === 'borrador').length;
-
-        let statusMsg = '';
-        if (!allScored) {
-            statusMsg = `<span class="verdict-hint">⚠️ Faltan ${pendingCount} obra(s) por calificar para poder enviar.</span>`;
-        } else {
-            statusMsg = `<span class="verdict-hint ready">✔ ${draftCount} borrador(es) listos para envío definitivo.</span>`;
-        }
-
-        wrapper.innerHTML = `
-            <div class="verdict-action">
-                ${statusMsg}
-                <button
-                    id="btnSubmitVerdict"
-                    class="btn btn-verdict ${allScored ? '' : 'btn-disabled'}"
-                    ${allScored ? '' : 'disabled'}
-                    title="${allScored ? 'Enviar veredicto definitivo' : 'Califica todas las obras primero'}"
-                >
-                    🏆 Enviar Veredicto Final
-                </button>
-            </div>
-        `;
-    }
-
-    // Insertar antes de los filtros
-    const filtersSection = document.querySelector('.filters-section');
-    if (filtersSection) {
-        filtersSection.parentNode.insertBefore(wrapper, filtersSection);
-    } else {
-        const pageHeader = document.querySelector('.page-header');
-        pageHeader?.insertAdjacentElement('afterend', wrapper);
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Renderizado con filtros
-// ─────────────────────────────────────────────────────────────────────────────
-
-function renderFilteredWorks() {
-    const container = document.getElementById('scoringContent');
-
-    if (cachedAllWorks.length === 0) {
-        container.innerHTML = `
-            <div class="empty-state">
-                <div class="empty-icon">📋</div>
-                <p>No hay obras registradas en este concurso.</p>
-            </div>
-        `;
-        return;
-    }
-
-    let filtered = cachedAllWorks;
-    const searchInput = document.getElementById('searchInput');
-    const categoryFilter = document.getElementById('categoryFilter');
-
-    if (searchInput?.value) {
-        const term = searchInput.value.toLowerCase();
-        filtered = filtered.filter(w =>
-            w.title.toLowerCase().includes(term) ||
-            w.author.toLowerCase().includes(term) ||
-            (w.participantNumber || '').toLowerCase().includes(term)
-        );
-    }
-
-    if (categoryFilter?.value) {
-        filtered = filtered.filter(w => w.category === categoryFilter.value);
-    }
-
-    if (filtered.length === 0) {
-        container.innerHTML = `
-            <div class="empty-state">
-                <div class="empty-icon">🔍</div>
-                <p>No se encontraron obras con los filtros actuales.</p>
-            </div>
-        `;
-        return;
-    }
-
-    container.innerHTML = `
-        <div class="scoring-cards">
-            ${filtered.map(work => renderWorkCard(work)).join('')}
-        </div>
-    `;
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Renderizar tarjeta individual
-// ─────────────────────────────────────────────────────────────────────────────
-
-function renderWorkCard(work) {
-    const isSubmitted = work.scoreStatus === 'enviado';
-    const isDraft = work.scoreStatus === 'borrador';
-    const isPending = work.scoreStatus === 'sin_calificar';
-
-    const statusBadge = getStatusBadge(work.scoreStatus);
-    const participantLabel = work.participantNumber
-        ? `<span class="participant-number">${work.participantNumber}</span>`
-        : '';
-
-    // Tarjeta enviada: solo lectura
-    if (isSubmitted) {
-        return `
-            <div class="scoring-card scoring-card--submitted" id="card-${work.id}">
-                <div class="work-info">
-                    <div class="work-header">
-                        ${participantLabel}
-                        ${statusBadge}
-                    </div>
-                    <h3 class="work-title">${work.title}</h3>
-                    <p class="work-author">Por: ${work.author} ${categoryBadge(work.category)}</p>
-                    ${work.description ? `<p class="work-description">${work.description}</p>` : ''}
-                </div>
-                <div class="score-readonly">
-                    <span class="score-readonly-label">Puntaje enviado:</span>
-                    <span class="score-readonly-value">${work.currentScore}</span>
-                    ${work.currentComment ? `<p class="score-readonly-comment">"${work.currentComment}"</p>` : ''}
-                </div>
-            </div>
-        `;
-    }
-
-    // Tarjeta editable (sin calificar o borrador)
-    return `
-        <div class="scoring-card ${isDraft ? 'scoring-card--draft' : ''}" id="card-${work.id}">
-            <div class="work-info">
-                <div class="work-header">
-                    ${participantLabel}
-                    ${statusBadge}
-                </div>
-                <h3 class="work-title">${work.title}</h3>
-                <p class="work-author">Por: ${work.author} ${categoryBadge(work.category)}</p>
-                ${work.description ? `<p class="work-description">${work.description}</p>` : ''}
-            </div>
-
-            <div class="score-input-group">
-                <label>Puntaje:</label>
-                <input
-                    type="number"
-                    class="score-input"
-                    id="score-${work.id}"
-                    min="0" max="10" step="1"
-                    placeholder="0"
-                    value="${work.currentScore}"
-                    required
-                >
-                <span class="score-range">(0 – 10)</span>
-            </div>
-
-            <textarea
-                id="comment-${work.id}"
-                placeholder="Comentario (opcional)"
-            >${work.currentComment || ''}</textarea>
-
-            <div class="scoring-actions">
-                <button
-                    class="btn btn-outline btn-save-draft"
-                    data-work-id="${work.id}"
-                    title="Guardar sin enviar definitivamente"
-                >
-                    💾 Guardar Borrador
-                </button>
-                <button
-                    class="btn btn-success btn-submit-score"
-                    data-work-id="${work.id}"
-                    title="Enviar calificación definitiva para esta obra"
-                >
-                    ✔ Enviar Calificación
-                </button>
-            </div>
-        </div>
-    `;
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Badge de estado
-// ─────────────────────────────────────────────────────────────────────────────
-
-function getStatusBadge(status) {
-    const badges = {
-        sin_calificar: `<span class="status-badge status-badge--pending">Sin calificar</span>`,
-        borrador:      `<span class="status-badge status-badge--draft">📝 Borrador</span>`,
-        enviado:       `<span class="status-badge status-badge--submitted">✅ Enviada</span>`,
-    };
-    return badges[status] || '';
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Arranque
-// ─────────────────────────────────────────────────────────────────────────────
 
 init();

@@ -20,7 +20,7 @@
                 <div class="page-header" style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: var(--space-md);">
                     <div>
                         <h1>Resultados del Concurso</h1>
-                        <p>Ranking general con sumatoria de puntajes — Top 5 ganadores por categoría</p>
+                        <p>Ranking general con sumatoria de puntajes por categoría. Al finalizar, todos los resultados se guardan en el Historial.</p>
                     </div>
                     <button class="btn btn-primary" id="btnFinalizeContest">Finalizar Concurso</button>
                 </div>
@@ -34,7 +34,11 @@
                         <option value="juvenil">Juvenil</option>
                         <option value="adulto">Adulto</option>
                     </select>
+                    <div class="limit-filter" id="limitFilter"></div>
                 </div>
+
+                <!-- Estado de cada juez -->
+                <div id="judgesPanel"></div>
 
                 <!-- Tabla de resultados -->
                 <div class="card">

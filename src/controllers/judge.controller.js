@@ -1,12 +1,7 @@
 // Controller: Juez — Calificación de obras
 
-import { getWorks } from '../models/work.model.js';
-import {
-    getScoresByJudge,
-    upsertScore,
-    submitAllDrafts,
-    getExistingScore,
-} from '../models/score.model.js';
+import { getWorksFromServer } from '../models/work.model.js';
+import { getScoresByJudgeFromServer, saveScore, sendScores } from '../models/score.model.js';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Utilidad: Ordenamiento Natural Alfanumérico
@@ -56,7 +51,7 @@ const LETTER_ORDER = { 'A': 0, 'I': 1, 'J': 2 };
  * @param {Array} works
  * @returns {Array}
  */
-export function sortWorksByParticipantNumber(works) {
+function sortWorksByParticipantNumber(works) {
     return [...works].sort((a, b) => {
         const keyA = extractSortKey(a);
         const keyB = extractSortKey(b);
@@ -76,39 +71,20 @@ export function sortWorksByParticipantNumber(works) {
     });
 }
 
-/**
- * Compara dos strings de número de participante (usado externamente si es necesario).
- * @param {string} a
- * @param {string} b
- * @returns {number}
- */
-export function naturalSortParticipant(a, b) {
-    return String(a).localeCompare(String(b), undefined, {
-        numeric: true,
-        sensitivity: 'base',
-    });
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // Carga de obras
 // ─────────────────────────────────────────────────────────────────────────────
 
-/**
- * Cargar TODAS las obras del concurso junto con el estado de calificación del juez.
- * Retorna las obras enriquecidas con `scoreStatus`: 'sin_calificar' | 'borrador' | 'enviado'
- * y el score/comment actuales si existen.
- * @param {string} judgeId
- * @returns {Promise<Array>}
- */
-export async function loadAllWorksWithStatus(judgeId) {
-    const [works, myScores] = await Promise.all([
-        getWorks(),
-        getScoresByJudge(judgeId),
+/** Lee del servidor las obras, con el estado de este juez, y sus puntajes. */
+async function readJudgeData(judgeId) {
+    const [works, scores] = await Promise.all([
+        getWorksFromServer(),
+        getScoresByJudgeFromServer(judgeId),
     ]);
 
     // Mapa rápido: workId → score doc
     const scoreMap = {};
-    myScores.forEach(s => { scoreMap[s.workId] = s; });
+    scores.forEach(s => { scoreMap[s.workId] = s; });
 
     // Enriquecer con estado y ordenar
     const enriched = works.map(w => {
@@ -116,21 +92,25 @@ export async function loadAllWorksWithStatus(judgeId) {
         return {
             ...w,
             scoreStatus: scoreDoc ? scoreDoc.estado_calificacion : 'sin_calificar',
-            currentScore: scoreDoc ? scoreDoc.score : '',
+            currentScore: scoreDoc ? scoreDoc.score : null, // 0 es un puntaje válido
             currentComment: scoreDoc ? scoreDoc.comment : '',
         };
     });
 
-    return sortWorksByParticipantNumber(enriched);
+    return { works: sortWorksByParticipantNumber(enriched), scores };
 }
 
 /**
- * @deprecated Usa loadAllWorksWithStatus para tener el estado visual completo.
- * Mantiene compatibilidad: retorna solo obras sin calificar O en borrador.
+ * Cargar TODAS las obras del concurso junto con el estado de calificación del juez.
+ * Retorna las obras enriquecidas con `scoreStatus`: 'sin_calificar' | 'borrador' | 'enviado',
+ * `currentScore` (null si no hay puntaje) y `currentComment`.
+ * Sin conexión da error, nunca una lista vacía.
+ * @param {string} judgeId
+ * @returns {Promise<Array>}
  */
-export async function loadPendingWorks(judgeId) {
-    const allWorks = await loadAllWorksWithStatus(judgeId);
-    return allWorks.filter(w => w.scoreStatus !== 'enviado');
+export async function loadJudgeWorks(judgeId) {
+    const { works } = await readJudgeData(judgeId);
+    return works;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -138,97 +118,32 @@ export async function loadPendingWorks(judgeId) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Guarda un borrador de calificación. Permite edición futura.
+ * Guarda el puntaje de una obra como borrador. Termina cuando la base de datos confirma;
+ * sin conexión queda en espera.
  * @param {string} judgeId
  * @param {string} workId
- * @param {number|string} score
+ * @param {number} score
  * @param {string} comment
  */
-export async function saveDraft(judgeId, workId, score, comment = '') {
-    const numScore = Number(score);
-    if (isNaN(numScore) || numScore < 0 || numScore > 10) {
-        throw new Error('El puntaje debe ser un número entre 0 y 10');
-    }
-    if (!Number.isInteger(numScore)) {
-        throw new Error('El puntaje debe ser un número entero');
-    }
-
-    await upsertScore({
-        workId,
-        judgeId,
-        score: numScore,
-        comment,
-        estado_calificacion: 'borrador',
-    });
+export async function saveWork(judgeId, workId, score, comment) {
+    await saveScore({ workId, judgeId, score, comment });
 }
 
 /**
- * Envía una calificación como definitiva ('enviado') de forma individual.
+ * Envío definitivo: pasa a 'enviado' todos los borradores del juez.
+ * Si falta calificar alguna obra no envía nada y devuelve la lista actualizada.
  * @param {string} judgeId
- * @param {string} workId
- * @param {number|string} score
- * @param {string} comment
+ * @returns {Promise<{ sent: true } | { sent: false, works: Array }>}
  */
-export async function submitScore(judgeId, workId, score, comment = '') {
-    const numScore = Number(score);
-    if (isNaN(numScore) || numScore < 0 || numScore > 10) {
-        throw new Error('El puntaje debe ser un número entre 0 y 10');
-    }
-    if (!Number.isInteger(numScore)) {
-        throw new Error('El puntaje debe ser un número entero');
+export async function sendVerdict(judgeId) {
+    const { works, scores } = await readJudgeData(judgeId);
+    if (works.length === 0 || works.some(w => w.scoreStatus === 'sin_calificar')) {
+        return { sent: false, works };
     }
 
-    await upsertScore({
-        workId,
-        judgeId,
-        score: numScore,
-        comment,
-        estado_calificacion: 'enviado',
-    });
-}
-
-/**
- * Envío Definitivo: convierte TODOS los borradores del juez a 'enviado'.
- * Valida primero que TODAS las obras tengan al menos un borrador o calificación enviada.
- * @param {string} judgeId
- * @returns {Promise<{ confirmedCount: number }>}
- */
-export async function submitVerdict(judgeId) {
-    const allWorks = await loadAllWorksWithStatus(judgeId);
-
-    // Verificar que no queda ninguna obra sin calificar
-    const unscored = allWorks.filter(w => w.scoreStatus === 'sin_calificar');
-    if (unscored.length > 0) {
-        throw new Error(
-            `Hay ${unscored.length} obra(s) sin calificar. Debes calificar todas las obras antes de enviar el veredicto.`
-        );
-    }
-
-    const confirmedCount = await submitAllDrafts(judgeId);
-    return { confirmedCount };
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Lectura de "Mis Puntajes"
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Cargar los puntajes ya enviados por un juez (solo lectura).
- */
-export async function loadMyScores(judgeId) {
-    const [scores, works] = await Promise.all([
-        getScoresByJudge(judgeId),
-        getWorks(),
-    ]);
-
-    const workMap = {};
-    works.forEach(w => { workMap[w.id] = w; });
-
-    return scores.map(s => ({
-        ...s,
-        workTitle: workMap[s.workId]?.title || 'Obra eliminada',
-        workAuthor: workMap[s.workId]?.author || '',
-        workCategory: workMap[s.workId]?.category || '',
-        participantNumber: workMap[s.workId]?.participantNumber || '',
-    }));
+    // Solo borradores de obras que todavía existen
+    const workIds = new Set(works.map(w => w.id));
+    const drafts = scores.filter(s => s.estado_calificacion === 'borrador' && workIds.has(s.workId));
+    await sendScores(drafts.map(s => s.id));
+    return { sent: true };
 }

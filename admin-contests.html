@@ -47,6 +47,18 @@
             border-bottom: 2px solid var(--primary-color);
             padding-bottom: 2px;
         }
+        @media (max-width: 480px) {
+            .contest-card {
+                padding: var(--space-md);
+            }
+            .contest-card th,
+            .contest-card td {
+                padding: 8px 4px;
+            }
+            .contest-card th[style] {
+                width: auto !important;
+            }
+        }
     </style>
 </head>
 
@@ -58,7 +70,7 @@
             <div class="container">
                 <div class="page-header">
                     <h1>Historial de Concursos</h1>
-                    <p>Registro histórico de los veredictos (Top 5 ganadores) de concursos pasados</p>
+                    <p>Registro histórico de los resultados de concursos pasados. Los concursos nuevos guardan todas las obras; los antiguos solo conservan su Top 5.</p>
                 </div>
 
                 <!-- Filtros -->
@@ -66,6 +78,7 @@
                     <div class="form-group" style="margin-bottom: 0; flex: 1; min-width: 200px;">
                         <input type="text" id="searchContest" class="form-control" placeholder="Buscar concurso por nombre...">
                     </div>
+                    <div class="limit-filter" id="limitFilter"></div>
                 </div>
 
                 <div id="contestsContainer">
