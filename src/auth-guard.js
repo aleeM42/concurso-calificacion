@@ -5,6 +5,17 @@ import { auth, db } from './firebase-config.js';
 import { onAuthStateChanged } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 import { renderNavbar } from './views/shared.js';
+import { isConnectionError } from './views/ui-helpers.js';
+
+// Sin internet no se puede saber el rol, pero la sesión sigue válida: no se manda al login.
+// Cuando "Reintentar" logra leer el usuario, se recarga la página para que cargue normal.
+function mostrarSinConexion(uid) {
+    const contenedor = document.querySelector('.page-content') ?? document.body;
+    contenedor.innerHTML = '<div class="container"><p>Sin conexión</p><button type="button" class="btn btn-primary">Reintentar</button></div>';
+    contenedor.querySelector('button').addEventListener('click', () => {
+        getDoc(doc(db, 'users', uid)).then(() => window.location.reload(), () => {});
+    });
+}
 
 /**
  * Verifica que el usuario tenga sesión activa y el rol requerido.
@@ -55,6 +66,10 @@ export function requireAuth(requiredRole) {
                     role: userData.role,
                 });
             } catch (error) {
+                if (isConnectionError(error)) {
+                    mostrarSinConexion(user.uid);
+                    return;
+                }
                 console.error('Error verificando usuario:', error);
                 window.location.href = '/index.html';
                 reject(error);
